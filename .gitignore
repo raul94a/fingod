@@ -1,0 +1,7 @@
+include/
+lib/
+filings/
+bin/
+**/__pycache__/
+.pytest_*
+pyvenv.cfg
