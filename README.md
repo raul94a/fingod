@@ -25,7 +25,7 @@ A Python command-line tool for valuing US-listed companies using **Discounted Ca
 * **Python 3.10+**
 
 ```bash
-git clone <YOUR_REPOSITORY_URL>
+git clone https://github.com/raul94a/fingod
 cd fingod
 python -m venv .venv
 source .venv/bin/activate  # On Windows: .venv\Scripts\activate
