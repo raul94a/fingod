@@ -2,6 +2,7 @@ import argparse
 import json
 import re
 
+from src.alert.alert import alert_message
 from src.downloader import download_companyfacts
 from src.engine.dcf import (
     CompanyInputs,
@@ -265,6 +266,15 @@ def main() -> None:
         shares_outstanding=shares_info.shares,
         stock_options_value=options_usd,
     )
+    if (
+        latest.reinvestment_rate is not None
+        and args.reinv is not None
+        and latest.reinvestment_rate > args.reinv
+    ):
+        alert_message(
+            f"Selected reinvestment rate ({args.reinv:.1%}) is lower than "
+            f"latest reinvestment rate ({latest.reinvestment_rate:.1%})."
+        )
     params = ValuationParams(
         g_growth=args.g,
         reinv_rate=args.reinv,

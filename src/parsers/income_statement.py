@@ -1,8 +1,10 @@
 from dataclasses import dataclass, field
+from src.alert.alert import alert_message
 from datetime import date
 from pathlib import Path
 from typing import Any
 import json
+
 
 
 INCOME_TAG_MAP: dict[str, list[str]] = {
@@ -87,10 +89,27 @@ class IncomeStatement:
 
     @property
     def effective_tax_rate(self) -> float:
-        """Tasa fiscal efectiva = Impuestos / Beneficio antes de impuestos."""
+        """Tasa fiscal efectiva acotada = Impuestos / Beneficio antes de impuestos."""
         if self.pretax_income <= 0:
             return 0.0
-        return self.tax_expense / self.pretax_income
+
+        raw_rate = self.tax_expense / self.pretax_income
+
+        if raw_rate < 0.0:
+            alert_message(
+                f"Tasa fiscal negativa ({raw_rate:.1%}) en {self.ticker} FY{self.fiscal_year}; "
+                "acotada a 0.0%. Revisa si conviene normalizar con --base-nopat."
+            )
+            return 0.0
+
+        if raw_rate > 0.50:
+            alert_message(
+                f"Tasa fiscal atípica ({raw_rate:.1%}) en {self.ticker} FY{self.fiscal_year}; "
+                "acotada a 50.0%. Revisa cargos fiscales puntuales o usa --base-nopat."
+            )
+            return 0.50
+
+        return raw_rate
 
     @property
     def nopat(self) -> float:
