@@ -156,3 +156,12 @@ python -m pytest -k "dcf" -x -v
 ## Disclaimer
 
 This project is intended strictly for educational and quantitative research purposes. Financial figures are parsed from SEC EDGAR XBRL filings, which may contain tagging errors or non-uniform accounting classifications. Nothing produced by `fingod` constitutes investment or financial advice.
+
+
+# Examples
+
+## PG
+
+```sh
+python -m src.valuate PG --g 0.077 --reinv 0.21 --wacc 0.09 --g-stable 0.032 --years 5
+```

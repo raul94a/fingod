@@ -5,3 +5,5 @@ bin/
 **/__pycache__/
 .pytest_*
 pyvenv.cfg
+prompts/outputs
+prompts/rNPV

@@ -3,15 +3,18 @@ from pathlib import Path
 from typing import Any
 import json
 
+from src.alert.alert import alert_message,warning_message
+
 
 BALANCE_TAG_MAP: dict[str, list[str]] = {
     "cash_and_equivalents": [
         "CashAndCashEquivalentsAtCarryingValue",
-        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
         "Cash",
+        "CashCashEquivalentsAndShortTermInvestments",
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
     ],
     "short_term_investments": [
-       "ShortTermInvestments",
+        "ShortTermInvestments",
         "MarketableSecuritiesCurrent",
         "DebtSecuritiesAvailableForSaleExcludingAccruedInterestCurrent",
         "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
@@ -31,8 +34,8 @@ BALANCE_TAG_MAP: dict[str, list[str]] = {
         "Liabilities",
     ],
     "stockholders_equity": [
-        "StockholdersEquity",
         "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+        "StockholdersEquity",
     ],
     # Deuda a corto: primero etiqueta agregada; si falta, suma de componentes disjuntos
     "short_term_debt_combined": [
@@ -58,6 +61,23 @@ BALANCE_TAG_MAP: dict[str, list[str]] = {
         "AvailableForSaleSecuritiesDebtSecuritiesNoncurrent",
         "DebtSecuritiesAvailableForSaleExcludingAccruedInterestNoncurrent",
     ],
+}
+
+COMBINED_CASH_TAGS: set[str] = {
+    "CashCashEquivalentsAndShortTermInvestments",
+}
+RESTRICTED_CASH_TAGS: set[str] = {
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+}
+TOTAL_LT_DEBT_TAGS: set[str] = {
+    "LongTermDebt",
+    "LongTermDebtAndCapitalLeaseObligations",
+}
+CURRENT_LT_DEBT_TAGS: set[str] = {
+    "DebtCurrent",
+    "ShortTermDebtAndCurrentPortionOfLongTermDebt",
+    "LongTermDebtCurrent",
+    "LongTermDebtAndCapitalLeaseObligationsCurrent",
 }
 
 
@@ -88,11 +108,16 @@ class BalanceSheet:
     def total_cash(self) -> float:
         """Tesorería total = Efectivo + Inversiones financieras a corto plazo."""
         return self.cash_and_equivalents + self.short_term_investments
-    
+
     @property
     def total_cash_and_investments(self) -> float:
         """Liquidez total no operativa = Tesorería corriente + Valores negociables LP."""
         return self.total_cash + self.long_term_investments
+
+    @property
+    def total_debt(self) -> float:
+        """Deuda financiera total = Deuda a corto plazo + Deuda a largo plazo."""
+        return self.short_term_debt + self.long_term_debt
 
     @property
     def invested_capital(self) -> float:
@@ -102,11 +127,6 @@ class BalanceSheet:
             + self.total_debt
             - self.total_cash_and_investments
         )
-    
-    @property
-    def total_debt(self) -> float:
-        """Deuda financiera total = Deuda a corto plazo + Deuda a largo plazo."""
-        return self.short_term_debt + self.long_term_debt
 
     @property
     def non_cash_working_capital(self) -> float:
@@ -114,6 +134,7 @@ class BalanceSheet:
         return (self.current_assets - self.total_cash) - (
             self.current_liabilities - self.short_term_debt
         )
+
 
 def _get_usd_facts(companyfacts: dict[str, Any], tag: str) -> list[dict[str, Any]]:
     return (
@@ -123,6 +144,12 @@ def _get_usd_facts(companyfacts: dict[str, Any], tag: str) -> list[dict[str, Any
         .get("units", {})
         .get("USD", [])
     )
+
+
+def _has_tag(source: str, targets: set[str]) -> bool:
+    """Comprueba si alguna etiqueta base en `source` (incl. sumas ' + ' y fallbacks) está en `targets`."""
+    tokens = [part.strip().split(" ")[0] for part in source.split(" + ")]
+    return any(tok in targets for tok in tokens)
 
 
 def _resolve_10k_anchor(companyfacts: dict[str, Any], fiscal_year: int) -> tuple[str, str]:
@@ -200,6 +227,64 @@ def _extract_short_term_debt(
     return 0.0, "not_reported (default 0.0)"
 
 
+def check_balance_sheet_warnings(
+    ticker: str,
+    values: dict[str, float],
+    sources: dict[str, str],
+    fiscal_year: int,
+) -> None:
+    cash_st = values["cash_and_equivalents"] + values["short_term_investments"]
+    if cash_st > values["current_assets"]:
+        warning_message(
+            f"Posible doble conteo en tesorería corriente para {ticker} FY{fiscal_year}: "
+            f"cash_st={cash_st:,.0f} > current_assets={values['current_assets']:,.0f} "
+            f"({sources['cash_and_equivalents']} / {sources['short_term_investments']})"
+        )
+
+    if _has_tag(sources["cash_and_equivalents"], RESTRICTED_CASH_TAGS):
+        warning_message(
+            f"Se usó etiqueta con efectivo restringido en {ticker} FY{fiscal_year}: "
+            f"{sources['cash_and_equivalents']}. Revisa NCWC y caja libre del puente DCF."
+        )
+
+    if values["short_term_debt"] > values["current_liabilities"]:
+        warning_message(
+            f"Deuda CP superior al pasivo corriente para {ticker} FY{fiscal_year}: "
+            f"st_debt={values['short_term_debt']:,.0f} > current_liab={values['current_liabilities']:,.0f} "
+            f"({sources['short_term_debt']})"
+        )
+
+    if (
+        values["short_term_debt"] > 0
+        and _has_tag(sources["long_term_debt"], TOTAL_LT_DEBT_TAGS)
+        and _has_tag(sources["short_term_debt"], CURRENT_LT_DEBT_TAGS)
+    ):
+        warning_message(
+            f"Posible doble conteo de vencimientos corrientes en deuda de {ticker} FY{fiscal_year}: "
+            f"ST='{sources['short_term_debt']}' y LT='{sources['long_term_debt']}'."
+        )
+
+    total_debt = values["short_term_debt"] + values["long_term_debt"]
+    if total_debt > values["total_liabilities"]:
+        warning_message(
+            f"Deuda total superior al pasivo total en {ticker} FY{fiscal_year}: "
+            f"total_debt={total_debt:,.0f} > total_liab={values['total_liabilities']:,.0f} "
+            f"(ST='{sources['short_term_debt']}', LT='{sources['long_term_debt']}')"
+        )
+
+    if (
+        values["total_assets"] > 0
+        and abs(values["total_assets"] - (values["total_liabilities"] + values["stockholders_equity"]))
+        / values["total_assets"]
+        > 0.01
+    ):
+        # Suele delatar participaciones minoritarias, mezzanine equity o error de etiqueta
+        warning_message(
+            f"Descuadre balance >1% en {ticker} FY{fiscal_year} "
+            f"({sources['total_liabilities']} / {sources['stockholders_equity']})"
+        )
+
+
 def parse_balance_sheet(
     companyfacts: dict[str, Any],
     ticker: str,
@@ -249,16 +334,20 @@ def parse_balance_sheet(
             f"No se encontró ni 'Liabilities' ni 'StockholdersEquity' para {ticker} FY{fiscal_year}."
         )
 
-    # Inversiones a corto plazo (opcional; puede ser 0)
-    sti_val, sti_tag = _extract_instant(
-        companyfacts, BALANCE_TAG_MAP["short_term_investments"], accn, period_end
-    )
-    if sti_val is not None and sti_tag is not None:
-        values["short_term_investments"] = sti_val
-        sources["short_term_investments"] = sti_tag
-    else:
+    # Inversiones a corto plazo (si cash_and_equivalents ya usa etiqueta combinada, no duplicar)
+    if _has_tag(sources["cash_and_equivalents"], COMBINED_CASH_TAGS):
         values["short_term_investments"] = 0.0
-        sources["short_term_investments"] = "not_reported (default 0.0)"
+        sources["short_term_investments"] = f"included_in ({sources['cash_and_equivalents']})"
+    else:
+        sti_val, sti_tag = _extract_instant(
+            companyfacts, BALANCE_TAG_MAP["short_term_investments"], accn, period_end
+        )
+        if sti_val is not None and sti_tag is not None:
+            values["short_term_investments"] = sti_val
+            sources["short_term_investments"] = sti_tag
+        else:
+            values["short_term_investments"] = 0.0
+            sources["short_term_investments"] = "not_reported (default 0.0)"
 
     # Inversiones negociables a largo plazo (opcional; ej. bonos no corrientes en Apple)
     lti_val, lti_tag = _extract_instant(
@@ -285,6 +374,9 @@ def parse_balance_sheet(
     else:
         values["long_term_debt"] = 0.0
         sources["long_term_debt"] = "not_reported (default 0.0)"
+
+    # Verificaciones de coherencia interna antes de devolver BalanceSheet
+    check_balance_sheet_warnings(ticker, values, sources, fiscal_year)
 
     return BalanceSheet(
         ticker=ticker.upper().strip(),
@@ -329,12 +421,12 @@ def parse_balance_sheet_history(
 ) -> list[BalanceSheet]:
     years = list_available_10k_years(companyfacts)
     if last_n is not None:
-        years = years[-last_n:]
+        years = years[-last_n:] if last_n > 0 else []
 
     history: list[BalanceSheet] = []
     for fy in years:
         try:
             history.append(parse_balance_sheet(companyfacts, ticker=ticker, fiscal_year=fy))
         except ValueError as exc:
-            print(f"[WARN] {ticker} FY{fy} omitido: {exc}")
+            alert_message(f"{ticker} FY{fy} omitido: {exc}")
     return history
